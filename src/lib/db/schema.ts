@@ -13,6 +13,7 @@ import { CATEGORY_SLUGS } from "../categories";
 
 export const roleEnum = pgEnum("role", ["buyer", "owner"]);
 export const listingTypeEnum = pgEnum("listing_type", ["item", "service"]);
+export type ListingType = (typeof listingTypeEnum.enumValues)[number];
 export const categoryEnum = pgEnum("category", CATEGORY_SLUGS);
 export const orderStatusEnum = pgEnum("order_status", [
   "pending",
@@ -45,12 +46,32 @@ export const listings = pgTable("listings", {
   priceCents: integer("price_cents").notNull(),
   imageUrl: text("image_url"),
   durationMinutes: integer("duration_minutes"),
+  stockQuantity: integer("stock_quantity"),
   active: boolean("active").notNull().default(true),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
-export const serviceAvailability = pgTable(
-  "service_availability",
+// Recurring weekly availability, e.g. Monday 12:00-24:00, Tuesday 08:00-12:00.
+// No row for a weekday means the service isn't offered that day.
+export const serviceHours = pgTable(
+  "service_hours",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    listingId: uuid("listing_id")
+      .notNull()
+      .references(() => listings.id),
+    // 0 = Sunday ... 6 = Saturday, matching JS Date#getDay().
+    dayOfWeek: integer("day_of_week").notNull(),
+    startTime: text("start_time").notNull(), // "HH:mm"
+    endTime: text("end_time").notNull(), // "HH:mm", "24:00" allowed to mean midnight
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (table) => [unique().on(table.listingId, table.dayOfWeek)]
+);
+
+// Specific dates the owner has manually turned off, overriding the weekly pattern.
+export const serviceBlockedDates = pgTable(
+  "service_blocked_dates",
   {
     id: uuid("id").primaryKey().defaultRandom(),
     listingId: uuid("listing_id")
@@ -77,6 +98,7 @@ export const orders = pgTable("orders", {
   applicationFeeCents: integer("application_fee_cents").notNull(),
   status: orderStatusEnum("status").notNull().default("pending"),
   scheduledAt: timestamp("scheduled_at"),
+  fulfilledAt: timestamp("fulfilled_at"),
   stripeCheckoutSessionId: text("stripe_checkout_session_id"),
   stripePaymentIntentId: text("stripe_payment_intent_id"),
   createdAt: timestamp("created_at").notNull().defaultNow(),

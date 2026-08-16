@@ -1,6 +1,6 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { getDb } from "@/lib/db";
-import { orders } from "@/lib/db/schema";
+import { listings, orders } from "@/lib/db/schema";
 import { stripe } from "@/lib/stripe";
 
 export async function POST(req: Request) {
@@ -28,7 +28,7 @@ export async function POST(req: Request) {
     const orderId = session.metadata?.orderId;
     if (orderId) {
       const db = getDb();
-      await db
+      const [order] = await db
         .update(orders)
         .set({
           status: "paid",
@@ -37,7 +37,16 @@ export async function POST(req: Request) {
               ? session.payment_intent
               : null,
         })
-        .where(eq(orders.id, orderId));
+        .where(eq(orders.id, orderId))
+        .returning({ listingId: orders.listingId });
+
+      if (order) {
+        // Never go below zero even if the webhook somehow fires twice for the same order.
+        await db
+          .update(listings)
+          .set({ stockQuantity: sql`greatest(${listings.stockQuantity} - 1, 0)` })
+          .where(eq(listings.id, order.listingId));
+      }
     }
   }
 

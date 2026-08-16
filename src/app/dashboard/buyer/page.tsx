@@ -4,6 +4,7 @@ import { desc, eq } from "drizzle-orm";
 import { getDb } from "@/lib/db";
 import { orders, listings } from "@/lib/db/schema";
 import { getOrCreateUser } from "@/lib/auth";
+import { formatPrice } from "@/lib/currency";
 
 export default async function BuyerDashboardPage() {
   const user = await getOrCreateUser();
@@ -48,7 +49,7 @@ export default async function BuyerDashboardPage() {
                   {listingTitles.get(order.listingId) ?? "Listing"}
                 </div>
                 <div className="text-black/60 dark:text-white/60">
-                  ${(order.amountCents / 100).toFixed(2)}
+                  {formatPrice(order.amountCents)}
                   {order.scheduledAt &&
                     ` · ${new Date(order.scheduledAt).toLocaleString()}`}
                 </div>

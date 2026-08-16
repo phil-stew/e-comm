@@ -4,9 +4,10 @@ import { redirect } from "next/navigation";
 import { headers } from "next/headers";
 import { and, eq, ne } from "drizzle-orm";
 import { getDb } from "@/lib/db";
-import { listings, orders, serviceAvailability, users } from "@/lib/db/schema";
+import { listings, orders, serviceHours, serviceBlockedDates, users } from "@/lib/db/schema";
 import { getOrCreateUser } from "@/lib/auth";
 import { stripe, applicationFeeCents } from "@/lib/stripe";
+import { isTimeInRange } from "@/lib/weekly-hours";
 
 async function baseUrl() {
   const h = await headers();
@@ -22,6 +23,9 @@ export async function startCheckout(formData: FormData) {
   const buyer = await getOrCreateUser();
   if (!buyer) redirect("/sign-in");
   if (!buyer.role) redirect("/onboarding");
+  if (buyer.role !== "buyer") {
+    throw new Error("Seller accounts can't make purchases.");
+  }
 
   const db = getDb();
   const listing = await db.query.listings.findFirst({
@@ -36,6 +40,10 @@ export async function startCheckout(formData: FormData) {
     throw new Error("This seller hasn't finished setting up payouts yet.");
   }
 
+  if (listing.type === "item" && listing.stockQuantity !== null && listing.stockQuantity <= 0) {
+    throw new Error("This item is out of stock.");
+  }
+
   let scheduledAt: Date | null = null;
   if (listing.type === "service") {
     if (!scheduledAtRaw) throw new Error("Please pick a date and time.");
@@ -43,21 +51,34 @@ export async function startCheckout(formData: FormData) {
     if (Number.isNaN(scheduledAt.getTime()) || scheduledAt.getTime() < Date.now()) {
       throw new Error("Please pick a valid future date and time.");
     }
+    const pickedTime = `${String(scheduledAt.getHours()).padStart(2, "0")}:${String(
+      scheduledAt.getMinutes()
+    ).padStart(2, "0")}`;
 
     const dateOnly = scheduledAt.toISOString().slice(0, 10);
-    const [isAvailable, existingOrders] = await Promise.all([
-      db.query.serviceAvailability.findFirst({
+    const dayOfWeek = scheduledAt.getDay();
+    const [hoursForDay, existingOrders, blockedDate] = await Promise.all([
+      db.query.serviceHours.findFirst({
         where: and(
-          eq(serviceAvailability.listingId, listing.id),
-          eq(serviceAvailability.date, dateOnly)
+          eq(serviceHours.listingId, listing.id),
+          eq(serviceHours.dayOfWeek, dayOfWeek)
         ),
       }),
       db.query.orders.findMany({
         where: and(eq(orders.listingId, listing.id), ne(orders.status, "cancelled")),
       }),
+      db.query.serviceBlockedDates.findFirst({
+        where: and(
+          eq(serviceBlockedDates.listingId, listing.id),
+          eq(serviceBlockedDates.date, dateOnly)
+        ),
+      }),
     ]);
-    if (!isAvailable) {
+    if (!hoursForDay || blockedDate) {
       throw new Error("This date isn't available for this service.");
+    }
+    if (!isTimeInRange(pickedTime, hoursForDay.startTime, hoursForDay.endTime)) {
+      throw new Error("Please pick a time within the seller's available hours.");
     }
     const isTaken = existingOrders.some(
       (o) => o.scheduledAt && o.scheduledAt.toISOString().slice(0, 10) === dateOnly
@@ -87,7 +108,7 @@ export async function startCheckout(formData: FormData) {
     line_items: [
       {
         price_data: {
-          currency: "usd",
+          currency: "cad",
           product_data: { name: listing.title, description: listing.description },
           unit_amount: listing.priceCents,
         },

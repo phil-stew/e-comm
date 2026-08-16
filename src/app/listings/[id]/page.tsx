@@ -1,8 +1,12 @@
 import { and, eq, ne } from "drizzle-orm";
 import { notFound } from "next/navigation";
 import { getDb } from "@/lib/db";
-import { listings, orders, serviceAvailability } from "@/lib/db/schema";
+import { listings, orders, serviceHours, serviceBlockedDates } from "@/lib/db/schema";
+import { getOrCreateUser } from "@/lib/auth";
+import { formatPrice } from "@/lib/currency";
+import { upcomingDatesForWeekdays } from "@/lib/weekly-hours";
 import BuyForm from "@/components/buy-form";
+import StockTag from "@/components/stock-tag";
 
 export default async function ListingPage({
   params,
@@ -14,15 +18,23 @@ export default async function ListingPage({
   });
   if (!listing) notFound();
 
+  const viewer = await getOrCreateUser();
+  const isOwnerAccount = viewer?.role === "owner";
+  const isOutOfStock =
+    listing.type === "item" && listing.stockQuantity !== null && listing.stockQuantity <= 0;
+
   let availableDates: string[] = [];
+  let hoursByDay: Record<number, { startTime: string; endTime: string }> = {};
   if (listing.type === "service") {
-    const todayIso = new Date().toISOString().slice(0, 10);
-    const [availability, existingOrders] = await Promise.all([
-      db.query.serviceAvailability.findMany({
-        where: eq(serviceAvailability.listingId, listing.id),
+    const [hours, existingOrders, blocked] = await Promise.all([
+      db.query.serviceHours.findMany({
+        where: eq(serviceHours.listingId, listing.id),
       }),
       db.query.orders.findMany({
         where: and(eq(orders.listingId, listing.id), ne(orders.status, "cancelled")),
+      }),
+      db.query.serviceBlockedDates.findMany({
+        where: eq(serviceBlockedDates.listingId, listing.id),
       }),
     ]);
     const bookedDates = new Set(
@@ -30,9 +42,13 @@ export default async function ListingPage({
         .filter((o) => o.scheduledAt)
         .map((o) => o.scheduledAt!.toISOString().slice(0, 10))
     );
-    availableDates = availability
-      .map((a) => a.date)
-      .filter((date) => date >= todayIso && !bookedDates.has(date));
+    const blockedDates = new Set(blocked.map((b) => b.date));
+    hoursByDay = Object.fromEntries(
+      hours.map((h) => [h.dayOfWeek, { startTime: h.startTime, endTime: h.endTime }])
+    );
+    availableDates = upcomingDatesForWeekdays(
+      new Set(hours.map((h) => h.dayOfWeek))
+    ).filter((date) => !bookedDates.has(date) && !blockedDates.has(date));
   }
 
   return (
@@ -52,22 +68,34 @@ export default async function ListingPage({
       <p className="mt-2 text-black/70 dark:text-white/70 whitespace-pre-wrap">
         {listing.description}
       </p>
-      <div className="mt-4 text-xl font-medium">
-        ${(listing.priceCents / 100).toFixed(2)}
+      <div className="mt-4 flex items-center gap-2 text-xl font-medium">
+        {formatPrice(listing.priceCents)}
         {listing.type === "service" && (
           <span className="text-sm text-black/50 dark:text-white/50">
-            {" "}
             · {listing.durationMinutes} min
           </span>
         )}
+        {listing.type === "item" && <StockTag stockQuantity={listing.stockQuantity} />}
       </div>
 
-      <BuyForm
-        listingId={listing.id}
-        isService={listing.type === "service"}
-        availableDates={availableDates}
-        ctaLabel={listing.type === "service" ? "Book & pay" : "Buy now"}
-      />
+      {isOwnerAccount ? (
+        <p className="mt-6 text-sm text-black/60 dark:text-white/60">
+          Seller accounts can&apos;t make purchases. Sign in as a buyer to
+          {listing.type === "service" ? " book this service" : " buy this item"}.
+        </p>
+      ) : isOutOfStock ? (
+        <p className="mt-6 text-sm text-black/60 dark:text-white/60">
+          This item is out of stock.
+        </p>
+      ) : (
+        <BuyForm
+          listingId={listing.id}
+          isService={listing.type === "service"}
+          availableDates={availableDates}
+          hoursByDay={hoursByDay}
+          ctaLabel={listing.type === "service" ? "Book & pay" : "Buy now"}
+        />
+      )}
     </div>
   );
 }

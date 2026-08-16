@@ -2,25 +2,31 @@
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
+import { eq } from "drizzle-orm";
 import { put } from "@vercel/blob";
 import { getDb } from "@/lib/db";
-import { listings, serviceAvailability } from "@/lib/db/schema";
+import {
+  listings,
+  serviceHours,
+  serviceBlockedDates,
+  type ListingType,
+} from "@/lib/db/schema";
 import { getOrCreateUser } from "@/lib/auth";
 import { CATEGORY_SLUGS, type CategorySlug } from "@/lib/categories";
+import { HH_MM, timeToMinutes, type WeeklyHour } from "@/lib/weekly-hours";
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-export async function createListing(formData: FormData) {
-  const user = await getOrCreateUser();
-  if (!user || user.role !== "owner") redirect("/dashboard");
-
-  const type = formData.get("type") === "service" ? "service" : "item";
+function parseBasics(formData: FormData, type: ListingType) {
   const category = String(formData.get("category") ?? "");
   const title = String(formData.get("title") ?? "").trim();
   const description = String(formData.get("description") ?? "").trim();
   const price = Number(formData.get("price"));
   const durationMinutes = formData.get("durationMinutes")
     ? Number(formData.get("durationMinutes"))
+    : null;
+  const stockQuantity = formData.get("stockQuantity")
+    ? Number(formData.get("stockQuantity"))
     : null;
   const image = formData.get("image") as File | null;
 
@@ -33,23 +39,72 @@ export async function createListing(formData: FormData) {
   if (type === "service" && (!durationMinutes || durationMinutes <= 0)) {
     throw new Error("Services need a duration in minutes.");
   }
-
-  const availabilityDates = String(formData.get("availability") ?? "")
-    .split(",")
-    .map((d) => d.trim())
-    .filter((d) => ISO_DATE.test(d));
-
-  if (type === "service" && availabilityDates.length === 0) {
-    throw new Error("Select at least one available date.");
+  if (
+    type === "item" &&
+    (stockQuantity === null || !Number.isInteger(stockQuantity) || stockQuantity < 0)
+  ) {
+    throw new Error("Please enter how many are in stock.");
   }
 
-  let imageUrl: string | null = null;
-  if (image && image.size > 0) {
-    const blob = await put(`listings/${crypto.randomUUID()}-${image.name}`, image, {
-      access: "public",
-    });
-    imageUrl = blob.url;
+  return {
+    category: category as CategorySlug,
+    title,
+    description,
+    priceCents: Math.round(price * 100),
+    durationMinutes: type === "service" ? durationMinutes : null,
+    stockQuantity: type === "item" ? stockQuantity : null,
+    image,
+  };
+}
+
+function parseWeeklyHours(formData: FormData): WeeklyHour[] {
+  let weeklyHours: WeeklyHour[] = [];
+  try {
+    weeklyHours = JSON.parse(String(formData.get("weeklyHours") ?? "[]"));
+  } catch {
+    weeklyHours = [];
   }
+  const valid = weeklyHours.every(
+    (h) =>
+      Number.isInteger(h.dayOfWeek) &&
+      h.dayOfWeek >= 0 &&
+      h.dayOfWeek <= 6 &&
+      HH_MM.test(h.startTime) &&
+      HH_MM.test(h.endTime) &&
+      timeToMinutes(h.startTime) < timeToMinutes(h.endTime)
+  );
+  if (weeklyHours.length === 0 || !valid) {
+    throw new Error("Set at least one day's hours (start time before end time).");
+  }
+  return weeklyHours;
+}
+
+function parseBlockedDates(formData: FormData): string[] {
+  try {
+    const parsed = JSON.parse(String(formData.get("blockedDates") ?? "[]"));
+    return Array.isArray(parsed) ? parsed.filter((d) => ISO_DATE.test(d)) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function uploadImageIfPresent(image: File | null) {
+  if (!image || image.size === 0) return null;
+  const blob = await put(`listings/${crypto.randomUUID()}-${image.name}`, image, {
+    access: "public",
+  });
+  return blob.url;
+}
+
+export async function createListing(formData: FormData) {
+  const user = await getOrCreateUser();
+  if (!user || user.role !== "owner") redirect("/dashboard");
+
+  const type: ListingType = formData.get("type") === "service" ? "service" : "item";
+  const basics = parseBasics(formData, type);
+  const weeklyHours = type === "service" ? parseWeeklyHours(formData) : [];
+  const blockedDates = type === "service" ? parseBlockedDates(formData) : [];
+  const imageUrl = await uploadImageIfPresent(basics.image);
 
   const db = getDb();
   const [listing] = await db
@@ -57,18 +112,30 @@ export async function createListing(formData: FormData) {
     .values({
       ownerId: user.id,
       type,
-      category: category as CategorySlug,
-      title,
-      description,
-      priceCents: Math.round(price * 100),
-      durationMinutes: type === "service" ? durationMinutes : null,
+      category: basics.category,
+      title: basics.title,
+      description: basics.description,
+      priceCents: basics.priceCents,
+      durationMinutes: basics.durationMinutes,
+      stockQuantity: basics.stockQuantity,
       imageUrl,
     })
     .returning();
 
-  if (type === "service" && availabilityDates.length > 0) {
-    await db.insert(serviceAvailability).values(
-      availabilityDates.map((date) => ({
+  if (type === "service" && weeklyHours.length > 0) {
+    await db.insert(serviceHours).values(
+      weeklyHours.map((h) => ({
+        listingId: listing.id,
+        dayOfWeek: h.dayOfWeek,
+        startTime: h.startTime,
+        endTime: h.endTime,
+      }))
+    );
+  }
+
+  if (type === "service" && blockedDates.length > 0) {
+    await db.insert(serviceBlockedDates).values(
+      blockedDates.map((date) => ({
         listingId: listing.id,
         date,
       }))
@@ -76,6 +143,68 @@ export async function createListing(formData: FormData) {
   }
 
   revalidatePath("/dashboard/owner");
+  revalidatePath("/");
+  redirect("/dashboard/owner");
+}
+
+export async function updateListing(listingId: string, formData: FormData) {
+  const user = await getOrCreateUser();
+  if (!user || user.role !== "owner") redirect("/dashboard");
+
+  const db = getDb();
+  const listing = await db.query.listings.findFirst({
+    where: eq(listings.id, listingId),
+  });
+  if (!listing || listing.ownerId !== user.id) {
+    throw new Error("Listing not found.");
+  }
+
+  const basics = parseBasics(formData, listing.type);
+  const weeklyHours = listing.type === "service" ? parseWeeklyHours(formData) : [];
+  const blockedDates = listing.type === "service" ? parseBlockedDates(formData) : [];
+  const uploadedUrl = await uploadImageIfPresent(basics.image);
+
+  await db
+    .update(listings)
+    .set({
+      category: basics.category,
+      title: basics.title,
+      description: basics.description,
+      priceCents: basics.priceCents,
+      durationMinutes: basics.durationMinutes,
+      stockQuantity: basics.stockQuantity,
+      imageUrl: uploadedUrl ?? listing.imageUrl,
+    })
+    .where(eq(listings.id, listingId));
+
+  if (listing.type === "service") {
+    await db.delete(serviceHours).where(eq(serviceHours.listingId, listingId));
+    if (weeklyHours.length > 0) {
+      await db.insert(serviceHours).values(
+        weeklyHours.map((h) => ({
+          listingId,
+          dayOfWeek: h.dayOfWeek,
+          startTime: h.startTime,
+          endTime: h.endTime,
+        }))
+      );
+    }
+
+    await db
+      .delete(serviceBlockedDates)
+      .where(eq(serviceBlockedDates.listingId, listingId));
+    if (blockedDates.length > 0) {
+      await db.insert(serviceBlockedDates).values(
+        blockedDates.map((date) => ({
+          listingId,
+          date,
+        }))
+      );
+    }
+  }
+
+  revalidatePath("/dashboard/owner");
+  revalidatePath(`/listings/${listingId}`);
   revalidatePath("/");
   redirect("/dashboard/owner");
 }

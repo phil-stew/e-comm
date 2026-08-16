@@ -3,6 +3,8 @@ import { and, desc, eq } from "drizzle-orm";
 import { getDb } from "@/lib/db";
 import { listings } from "@/lib/db/schema";
 import { CATEGORIES, categoryLabel, type CategorySlug } from "@/lib/categories";
+import { formatPrice } from "@/lib/currency";
+import StockTag from "@/components/stock-tag";
 
 export default async function Home({ searchParams }: PageProps<"/">) {
   const { category: categoryParam } = await searchParams;
@@ -84,7 +86,12 @@ export default async function Home({ searchParams }: PageProps<"/">) {
                   {categoryLabel(listing.category)}
                 </div>
                 <div className="font-medium truncate">{listing.title}</div>
-                <div className="text-sm">${(listing.priceCents / 100).toFixed(2)}</div>
+                <div className="text-sm">{formatPrice(listing.priceCents)}</div>
+                {listing.type === "item" && (
+                  <div className="mt-1">
+                    <StockTag stockQuantity={listing.stockQuantity} />
+                  </div>
+                )}
               </div>
             </Link>
           ))}

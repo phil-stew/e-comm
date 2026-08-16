@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { getDb } from "@/lib/db";
 import { orders, listings } from "@/lib/db/schema";
 import { getOrCreateUser } from "@/lib/auth";
+import { formatPrice } from "@/lib/currency";
 
 export default async function OrderPage({
   params,
@@ -25,7 +26,7 @@ export default async function OrderPage({
         {order.status === "paid" ? "Order confirmed" : "Payment processing"}
       </h1>
       <p className="text-black/60 dark:text-white/60 mb-6">
-        {listing?.title} · ${(order.amountCents / 100).toFixed(2)}
+        {listing?.title} · {formatPrice(order.amountCents)}
         {order.scheduledAt && (
           <>
             <br />

@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { put } from "@vercel/blob";
 import { getDb } from "@/lib/db";
 import {
@@ -96,9 +96,11 @@ async function uploadImageIfPresent(image: File | null) {
   return blob.url;
 }
 
-export async function createListing(formData: FormData) {
+// Core creation logic, no redirect — used directly by bulk-add flows that
+// need to insert several listings before navigating away themselves.
+export async function createListingItem(formData: FormData): Promise<{ id: string }> {
   const user = await getOrCreateUser();
-  if (!user || user.role !== "owner") redirect("/dashboard");
+  if (!user || user.role !== "owner") throw new Error("Not authorized.");
 
   const type: ListingType = formData.get("type") === "service" ? "service" : "item";
   const basics = parseBasics(formData, type);
@@ -144,6 +146,15 @@ export async function createListing(formData: FormData) {
 
   revalidatePath("/dashboard/owner");
   revalidatePath("/");
+
+  return { id: listing.id };
+}
+
+export async function createListing(formData: FormData) {
+  const user = await getOrCreateUser();
+  if (!user || user.role !== "owner") redirect("/dashboard");
+
+  await createListingItem(formData);
   redirect("/dashboard/owner");
 }
 
@@ -207,4 +218,24 @@ export async function updateListing(listingId: string, formData: FormData) {
   revalidatePath(`/listings/${listingId}`);
   revalidatePath("/");
   redirect("/dashboard/owner");
+}
+
+// Soft-delete: orders reference listings, so the row has to stick around for
+// order history — this just unpublishes it everywhere it's shown.
+export async function deleteListing(listingId: string) {
+  const user = await getOrCreateUser();
+  if (!user || user.role !== "owner") throw new Error("Not authorized.");
+
+  const db = getDb();
+  const result = await db
+    .update(listings)
+    .set({ active: false })
+    .where(and(eq(listings.id, listingId), eq(listings.ownerId, user.id)))
+    .returning({ id: listings.id });
+
+  if (result.length === 0) throw new Error("Listing not found.");
+
+  revalidatePath("/dashboard/owner");
+  revalidatePath("/dashboard/owner/listings");
+  revalidatePath("/");
 }

@@ -41,11 +41,22 @@ export async function POST(req: Request) {
         .returning({ listingId: orders.listingId });
 
       if (order) {
-        // Never go below zero even if the webhook somehow fires twice for the same order.
-        await db
-          .update(listings)
-          .set({ stockQuantity: sql`greatest(${listings.stockQuantity} - 1, 0)` })
-          .where(eq(listings.id, order.listingId));
+        const listing = await db.query.listings.findFirst({
+          where: eq(listings.id, order.listingId),
+        });
+
+        if (listing?.type === "item") {
+          // Never go below zero even if the webhook somehow fires twice for the same order.
+          await db
+            .update(listings)
+            .set({ stockQuantity: sql`greatest(${listings.stockQuantity} - 1, 0)` })
+            .where(eq(listings.id, order.listingId));
+
+          await db
+            .update(orders)
+            .set({ shippingStatus: "needs_shipping" })
+            .where(eq(orders.id, orderId));
+        }
       }
     }
   }

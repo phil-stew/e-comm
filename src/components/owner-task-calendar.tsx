@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Calendar from "@/components/calendar";
-import { markOrderFulfilled } from "@/lib/actions/fulfillment";
+import { markOrderFulfilled, markOrderPacked, markOrderShipped } from "@/lib/actions/fulfillment";
 import { formatPrice } from "@/lib/currency";
 
 export type OwnerTask = {
@@ -12,6 +12,7 @@ export type OwnerTask = {
   /** ISO date (YYYY-MM-DD), null for items which have no fixed date. */
   date: string | null;
   amountCents: number;
+  shippingStatus: "needs_shipping" | "packed" | "shipped" | null;
 };
 
 export default function OwnerTaskCalendar({
@@ -41,10 +42,36 @@ export default function OwnerTaskCalendar({
     .filter((t) => !activeDate || t.date === activeDate)
     .sort((a, b) => (a.date ?? "").localeCompare(b.date ?? ""));
 
-  async function markDone(orderId: string) {
+  async function markComplete(orderId: string) {
     setPendingId(orderId);
     try {
       await markOrderFulfilled(orderId);
+      setItems((prev) => prev.filter((t) => t.orderId !== orderId));
+    } catch {
+      // leave it in the list; owner can retry
+    } finally {
+      setPendingId(null);
+    }
+  }
+
+  async function markPacked(orderId: string) {
+    setPendingId(orderId);
+    try {
+      await markOrderPacked(orderId);
+      setItems((prev) =>
+        prev.map((t) => (t.orderId === orderId ? { ...t, shippingStatus: "packed" } : t))
+      );
+    } catch {
+      // leave it in the list; owner can retry
+    } finally {
+      setPendingId(null);
+    }
+  }
+
+  async function markShipped(orderId: string) {
+    setPendingId(orderId);
+    try {
+      await markOrderShipped(orderId);
       setItems((prev) => prev.filter((t) => t.orderId !== orderId));
     } catch {
       // leave it in the list; owner can retry
@@ -82,12 +109,33 @@ export default function OwnerTaskCalendar({
                 </div>
                 <ul className="space-y-1">
                   {shipments.map((t) => (
-                    <TaskRow
+                    <li
                       key={t.orderId}
-                      task={t}
-                      pending={pendingId === t.orderId}
-                      onDone={() => markDone(t.orderId)}
-                    />
+                      className="flex items-center justify-between gap-2 rounded border border-black/10 dark:border-white/10 px-3 py-2 text-sm"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate">{t.title}</div>
+                        <div className="text-xs text-black/50 dark:text-white/50">
+                          {formatPrice(t.amountCents)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={pendingId === t.orderId}
+                        onClick={() =>
+                          t.shippingStatus === "packed"
+                            ? markShipped(t.orderId)
+                            : markPacked(t.orderId)
+                        }
+                        className="shrink-0 text-xs rounded border border-black/20 dark:border-white/20 px-2 py-1 disabled:opacity-50 cursor-pointer hover:bg-black/5 dark:hover:bg-white/10"
+                      >
+                        {pendingId === t.orderId
+                          ? "…"
+                          : t.shippingStatus === "packed"
+                            ? "Mark shipped"
+                            : "Mark packed"}
+                      </button>
+                    </li>
                   ))}
                 </ul>
               </div>
@@ -99,12 +147,27 @@ export default function OwnerTaskCalendar({
                 </div>
                 <ul className="space-y-1">
                   {services.map((t) => (
-                    <TaskRow
+                    <li
                       key={t.orderId}
-                      task={t}
-                      pending={pendingId === t.orderId}
-                      onDone={() => markDone(t.orderId)}
-                    />
+                      className="flex items-center justify-between gap-2 rounded border border-black/10 dark:border-white/10 px-3 py-2 text-sm"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate">{t.title}</div>
+                        <div className="text-xs text-black/50 dark:text-white/50">
+                          {formatPrice(t.amountCents)}
+                          {t.date &&
+                            ` · ${new Date(t.date + "T00:00:00").toLocaleDateString()}`}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={pendingId === t.orderId}
+                        onClick={() => markComplete(t.orderId)}
+                        className="shrink-0 text-xs rounded border border-black/20 dark:border-white/20 px-2 py-1 disabled:opacity-50 cursor-pointer hover:bg-black/5 dark:hover:bg-white/10"
+                      >
+                        {pendingId === t.orderId ? "…" : "Mark complete"}
+                      </button>
+                    </li>
                   ))}
                 </ul>
               </div>
@@ -118,35 +181,5 @@ export default function OwnerTaskCalendar({
         )}
       </div>
     </div>
-  );
-}
-
-function TaskRow({
-  task,
-  pending,
-  onDone,
-}: {
-  task: OwnerTask;
-  pending: boolean;
-  onDone: () => void;
-}) {
-  return (
-    <li className="flex items-center justify-between gap-2 rounded border border-black/10 dark:border-white/10 px-3 py-2 text-sm">
-      <div className="min-w-0">
-        <div className="truncate">{task.title}</div>
-        <div className="text-xs text-black/50 dark:text-white/50">
-          {formatPrice(task.amountCents)}
-          {task.date && ` · ${new Date(task.date + "T00:00:00").toLocaleDateString()}`}
-        </div>
-      </div>
-      <button
-        type="button"
-        disabled={pending}
-        onClick={onDone}
-        className="shrink-0 text-xs rounded border border-black/20 dark:border-white/20 px-2 py-1 disabled:opacity-50 cursor-pointer hover:bg-black/5 dark:hover:bg-white/10"
-      >
-        {pending ? "…" : task.type === "item" ? "Mark shipped" : "Mark complete"}
-      </button>
-    </li>
   );
 }

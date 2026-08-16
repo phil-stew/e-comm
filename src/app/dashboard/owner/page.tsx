@@ -36,8 +36,20 @@ export default async function OwnerDashboardPage() {
       gte(orders.createdAt, monthStart)
     ),
   });
+  const paidOrders = await db.query.orders.findMany({
+    where: and(eq(orders.ownerId, user.id), eq(orders.status, "paid")),
+  });
+  const needsShippingCount = paidOrders.filter(
+    (o) => o.shippingStatus === "needs_shipping"
+  ).length;
+  const packedCount = paidOrders.filter((o) => o.shippingStatus === "packed").length;
+  const shippedCount = paidOrders.filter((o) => o.shippingStatus === "shipped").length;
 
   const listingById = new Map(myListings.map((l) => [l.id, l]));
+
+  const activeListings = myListings.filter((l) => l.active);
+  const itemListingCount = activeListings.filter((l) => l.type === "item").length;
+  const serviceListingCount = activeListings.filter((l) => l.type === "service").length;
 
   const itemsSold = monthlyOrders.filter(
     (o) => listingById.get(o.listingId)?.type === "item"
@@ -118,7 +130,17 @@ export default async function OwnerDashboardPage() {
 
           <div>
             <div className="flex items-center justify-between mb-4">
-              <h1 className="text-2xl font-semibold">Your listings</h1>
+              <h1 className="text-2xl font-semibold">
+                Your listings (
+                <Link href="/dashboard/owner/listings?type=item" className="underline">
+                  {itemListingCount}
+                </Link>
+                ) - (
+                <Link href="/dashboard/owner/listings?type=service" className="underline">
+                  {serviceListingCount}
+                </Link>
+                )
+              </h1>
               <Link
                 href="/dashboard/owner/new"
                 className="rounded bg-black text-white dark:bg-white dark:text-black px-4 py-2 text-sm"
@@ -126,44 +148,43 @@ export default async function OwnerDashboardPage() {
                 New listing
               </Link>
             </div>
-            {myListings.length === 0 ? (
+            {activeListings.length === 0 ? (
               <p className="text-sm text-black/60 dark:text-white/60">
                 You haven&apos;t posted anything yet.
               </p>
             ) : (
-              <ul className="divide-y divide-black/10 dark:divide-white/10">
-                {myListings.map((listing) => (
-                  <li key={listing.id} className="py-3 flex items-center justify-between">
-                    <div>
-                      <div className="font-medium">{listing.title}</div>
-                      <div className="text-sm text-black/60 dark:text-white/60">
+              <div>
+                <h2 className="text-sm font-semibold text-black/60 dark:text-white/60 mb-2">
+                  Recently added
+                </h2>
+                <ul className="divide-y divide-black/10 dark:divide-white/10">
+                  {activeListings.slice(0, 3).map((listing) => (
+                    <li key={listing.id} className="py-2 flex items-center justify-between text-sm">
+                      <span>{listing.title}</span>
+                      <span className="text-black/50 dark:text-white/50">
                         {listing.type === "service" ? "Service" : "Item"} ·{" "}
                         {formatPrice(listing.priceCents)}
-                        {listing.type === "service" && ` · ${listing.durationMinutes} min`}
-                        {listing.type === "item" &&
-                          listing.stockQuantity !== null &&
-                          ` · ${listing.stockQuantity} in stock`}
-                      </div>
-                    </div>
-                    <div className="flex gap-3 shrink-0">
-                      <Link href={`/listings/${listing.id}`} className="text-sm underline">
-                        View
-                      </Link>
-                      <Link
-                        href={`/dashboard/owner/listings/${listing.id}/edit`}
-                        className="text-sm underline"
-                      >
-                        Edit
-                      </Link>
-                    </div>
-                  </li>
-                ))}
-              </ul>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
           </div>
 
           <div>
-            <h1 className="text-2xl font-semibold mb-4">Recent orders</h1>
+            <h1 className="text-2xl font-semibold mb-2">Recent orders</h1>
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm mb-4">
+              <Link href="/dashboard/owner/orders?status=needs_shipping" className="underline">
+                Needs shipping/delivery ASAP ({needsShippingCount})
+              </Link>
+              <Link href="/dashboard/owner/orders?status=packed" className="underline">
+                Packed &amp; ready ({packedCount})
+              </Link>
+              <Link href="/dashboard/owner/orders?status=shipped" className="underline">
+                Shipped ({shippedCount})
+              </Link>
+            </div>
             {myOrders.length === 0 ? (
               <p className="text-sm text-black/60 dark:text-white/60">No orders yet.</p>
             ) : (

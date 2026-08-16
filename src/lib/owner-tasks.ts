@@ -24,6 +24,7 @@ export async function getOwnerTasks(ownerId: string): Promise<OwnerTask[]> {
         type: listing?.type ?? "item",
         date: o.scheduledAt ? o.scheduledAt.toISOString().slice(0, 10) : null,
         amountCents: o.amountCents,
+        shippingStatus: o.shippingStatus,
       };
     });
 }

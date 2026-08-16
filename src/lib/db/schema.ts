@@ -20,6 +20,12 @@ export const orderStatusEnum = pgEnum("order_status", [
   "paid",
   "cancelled",
 ]);
+// Item-order fulfillment pipeline. Null for service orders (those just use fulfilledAt).
+export const shippingStatusEnum = pgEnum("shipping_status", [
+  "needs_shipping",
+  "packed",
+  "shipped",
+]);
 
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -99,6 +105,7 @@ export const orders = pgTable("orders", {
   status: orderStatusEnum("status").notNull().default("pending"),
   scheduledAt: timestamp("scheduled_at"),
   fulfilledAt: timestamp("fulfilled_at"),
+  shippingStatus: shippingStatusEnum("shipping_status"),
   stripeCheckoutSessionId: text("stripe_checkout_session_id"),
   stripePaymentIntentId: text("stripe_payment_intent_id"),
   createdAt: timestamp("created_at").notNull().defaultNow(),

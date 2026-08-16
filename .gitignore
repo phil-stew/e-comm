@@ -39,3 +39,8 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# AI agent skill docs auto-installed by Vercel Marketplace integrations
+/.agents/
+/.claude/skills/
+skills-lock.json
